@@ -1,0 +1,6 @@
+# Real HabitKit data must never be committed.
+habitkit_*.json
+*.backup.json
+data/
+__pycache__/
+.DS_Store
