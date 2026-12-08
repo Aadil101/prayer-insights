@@ -21,7 +21,7 @@ Run `python3 -I prayer.py check` first. It reports which backup was read, how ol
 ```
 python3 -I prayer.py summary  [--since YYYY-MM-DD] [--until YYYY-MM-DD]
 python3 -I prayer.py months | weekdays | streaks | daily
-python3 -I prayer.py trend | best | checkin
+python3 -I prayer.py trend | best | checkin | periods
 python3 -I prayer.py <cmd> --json          # machine-readable
 python3 -I prayer.py <cmd> --file PATH     # a specific backup
 python3 -I prayer.py <cmd> --habit NAME    # if the habit isn't called "Prayer"
@@ -30,6 +30,7 @@ python3 -I prayer.py <cmd> --habit NAME    # if the habit isn't called "Prayer"
 - `trend`: the last 7 and 30 complete days against the 7 and 30 before. `dip` is true when the 7-day average is 0.5 or more below the 30-day one.
 - `best`: the best 7-day and 30-day stretches and best full month, plus the current pace as a percentage of each best.
 - `checkin`: the weekly check-in, combining the above. `trend`, `best` and `checkin` leave out today, because its count is still incomplete.
+- `periods`: stats for each period in the user's private notes file, `~/.config/prayer-insights/periods.json` (or `--periods PATH`). It's a JSON list of `{"name", "from", "until"?, "note"?}`. With no `until` the period is ongoing. Periods may overlap. When the user describes a new phase of life or a new habit (for example, "started a new routine today"), offer to add it. That file is personal: never copy its contents into the repo.
 - `low_days` (in `summary`, `months`, `weekdays` and windows) counts days with 0 or 1 prayers. Fewer low days means the minimum is rising.
 
 Any period comparison (Ramadan, a given week, before and after a change) is `--since/--until` on these commands. For one-off questions the commands don't cover, use `daily --json` as the base instead of re-parsing the backup. If a kind of question keeps coming up, add a command and a test.

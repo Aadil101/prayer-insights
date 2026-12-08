@@ -201,5 +201,38 @@ class InsightTests(unittest.TestCase):
         self.assertEqual((by[3]["current"], by[3]["needed_today"]), (14, 3))
 
 
+class PeriodTests(unittest.TestCase):
+    def notes(self, obj):
+        d = Path(tempfile.mkdtemp()) / "periods.json"
+        d.write_text(json.dumps(obj))
+        return prayer.load_periods(d)
+
+    def test_period_stats_and_open_end(self):
+        rows = rows_from([1, 1, 4, 4, 4, 2])
+        notes = self.notes([{"name": "before", "from": "2026-03-01", "until": "2026-03-02"},
+                            {"name": "after", "from": "2026-03-03", "note": "ongoing"}])
+        by = {p["period"]: p for p in prayer.periods(rows, notes)}
+        self.assertEqual((by["before"]["avg_per_day"], by["before"]["low_days"]), (1, 2))
+        self.assertEqual((by["after"]["days"], by["after"]["until"], by["after"]["ongoing"]),
+                         (4, "2026-03-06", True))
+        self.assertEqual(by["after"]["avg_per_day"], 3.5)
+
+    def test_overlapping_periods_allowed(self):
+        rows = rows_from([2, 3, 4])
+        notes = self.notes([{"name": "a", "from": "2026-03-01", "until": "2026-03-03"},
+                            {"name": "b", "from": "2026-03-02", "until": "2026-03-02"}])
+        self.assertEqual([p["days"] for p in prayer.periods(rows, notes)], [3, 1])
+
+    def test_period_outside_data(self):
+        notes = self.notes([{"name": "later", "from": "2027-01-01", "until": "2027-01-05"}])
+        p = prayer.periods(rows_from([3]), notes)[0]
+        self.assertEqual((p["days"], p["avg_per_day"]), (0, None))
+
+    def test_bad_period_notes_fail(self):
+        for bad in ({"name": "x"}, [{"name": "x"}], [{"name": "x", "from": "2026-03-05", "until": "2026-03-01"}]):
+            with self.assertRaises(prayer.FormatError):
+                self.notes(bad)
+
+
 if __name__ == "__main__":
     unittest.main()

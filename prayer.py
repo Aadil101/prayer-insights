@@ -6,7 +6,7 @@ without notice. Everything here validates what it reads and fails loudly
 rather than guessing. Standard library only.
 
 Usage: python3 prayer.py [--file PATH] [--habit NAME] [--since DATE] [--until DATE] [--json] COMMAND
-Commands: check, summary, daily, months, weekdays, streaks, trend, best, checkin
+Commands: check, summary, daily, months, weekdays, streaks, trend, best, checkin, periods
 """
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ BACKUP_DIR = Path.home() / "Library/Mobile Documents/iCloud~com~roehl~habitkit/D
 BACKUP_GLOB = "habitkit_backup_*.json"
 KNOWN_FORMAT_VERSIONS = {2}
 DEFAULT_HABIT = "Prayer"
+# Personal notes on life periods. Kept outside the repo so they are never committed.
+PERIODS_FILE = Path.home() / ".config/prayer-insights/periods.json"
 DEFAULT_GOAL = 5  # used only for days no goal interval covers
 WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 LOW_DAY_MAX = 1        # a "low day" has at most this many prayers
@@ -320,6 +322,45 @@ def checkin(rows: list[dict], today: dt.date | None) -> dict:
     }
 
 
+def load_periods(path: Path) -> list[dict]:
+    """Read the user's period notes: a JSON list of {name, from, until?, note?}."""
+    if not path.exists():
+        raise FileNotFoundError(f"no period notes at {path}")
+    with open(path) as f:
+        raw = json.load(f)
+    if not isinstance(raw, list):
+        raise FormatError(f"{path}: expected a JSON list of periods")
+    out = []
+    for i, p in enumerate(raw):
+        if not isinstance(p, dict) or "name" not in p or "from" not in p:
+            raise FormatError(f"{path}: period {i} needs at least 'name' and 'from'")
+        start = dt.date.fromisoformat(p["from"])
+        end = dt.date.fromisoformat(p["until"]) if p.get("until") else None
+        if end and end < start:
+            raise FormatError(f"{path}: period {p['name']!r} ends before it starts")
+        out.append({"name": p["name"], "from": start, "until": end, "note": p.get("note")})
+    return out
+
+
+def periods(rows: list[dict], notes: list[dict]) -> list[dict]:
+    """Stats for each noted period. Pass complete days only; an open period runs to the last one."""
+    out = []
+    for p in notes:
+        lo, hi = p["from"].isoformat(), p["until"].isoformat() if p["until"] else "9999-12-31"
+        w = window([r for r in rows if lo <= r["date"] <= hi])
+        out.append({
+            "period": p["name"],
+            "from": lo, "until": w["to"] if w else (p["until"].isoformat() if p["until"] else None),
+            "days": w["days"] if w else 0,
+            "avg_per_day": w["avg_per_day"] if w else None,
+            "low_days": w["low_days"] if w else None,
+            "full_days": w["full_days"] if w else None,
+            "unlogged_days": w["unlogged_days"] if w else None,
+            "ongoing": p["until"] is None,
+        })
+    return out
+
+
 def local_today(data: Data, now: dt.datetime | None = None) -> dt.date:
     now = now or dt.datetime.now(dt.timezone.utc)
     return (now + dt.timedelta(minutes=data.tz_offset_min)).date()
@@ -379,11 +420,13 @@ def emit(obj, as_json: bool) -> None:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["check", "summary", "daily", "months", "weekdays", "streaks",
-                                      "trend", "best", "checkin"])
+                                      "trend", "best", "checkin", "periods"])
     p.add_argument("--file", type=Path, help="backup to read (default: newest in the HabitKit iCloud folder)")
     p.add_argument("--habit", default=DEFAULT_HABIT, help=f"habit name in HabitKit (default: {DEFAULT_HABIT})")
     p.add_argument("--since", type=dt.date.fromisoformat, help="first local date, YYYY-MM-DD")
     p.add_argument("--until", type=dt.date.fromisoformat, help="last local date, YYYY-MM-DD")
+    p.add_argument("--periods", type=Path, default=PERIODS_FILE,
+                   help=f"period notes for the periods command (default: {PERIODS_FILE})")
     p.add_argument("--json", action="store_true", help="JSON output (default: text/CSV)")
     a = p.parse_args(argv)
 
@@ -396,6 +439,13 @@ def main(argv=None) -> int:
     if a.command == "check":
         emit(check(data), a.json)
         return 0
+    notes = []
+    if a.command == "periods":
+        try:
+            notes = load_periods(a.periods)
+        except (FormatError, FileNotFoundError, ValueError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
     rows = day_rows(data, a.since, a.until)
     today = local_today(data)
     result = {
@@ -408,6 +458,7 @@ def main(argv=None) -> int:
         "trend": lambda: trend(complete_rows(rows, today)),
         "best": lambda: best(complete_rows(rows, today)),
         "checkin": lambda: checkin(rows, today),
+        "periods": lambda: periods(complete_rows(rows, today), notes),
     }[a.command]()
     emit(result, a.json)
     for w in data.warnings:

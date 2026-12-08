@@ -19,6 +19,7 @@ python3 prayer.py months                      # also: weekdays, streaks, daily
 python3 prayer.py streaks --json              # runs of days with at least 1–5 prayers
 python3 prayer.py checkin                     # weekly check-in: last 7 days, trend, pace vs best, streaks
 python3 prayer.py trend                       # also: best
+python3 prayer.py periods                     # stats per period you note in ~/.config/prayer-insights/periods.json
 ```
 Days with no record count as 0 prayers. HabitKit can't tell "didn't pray" apart from "didn't log". It also stores only a count per day, not which prayers were prayed.
 
