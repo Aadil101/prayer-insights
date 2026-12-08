@@ -21,10 +21,20 @@ Run `python3 -I prayer.py check` first. It reports which backup was read, how ol
 ```
 python3 -I prayer.py summary  [--since YYYY-MM-DD] [--until YYYY-MM-DD]
 python3 -I prayer.py months | weekdays | streaks | daily
+python3 -I prayer.py trend | best | checkin
 python3 -I prayer.py <cmd> --json          # machine-readable
 python3 -I prayer.py <cmd> --file PATH     # a specific backup
 python3 -I prayer.py <cmd> --habit NAME    # if the habit isn't called "Prayer"
 ```
+- `streaks`: longest and current runs of days with at least 1–5 prayers. If today is still in progress and short of a level, `current` counts through yesterday and `needed_today` says how many more prayers keep that streak going.
+- `trend`: the last 7 and 30 complete days against the 7 and 30 before. `dip` is true when the 7-day average is 0.5 or more below the 30-day one.
+- `best`: the best 7-day and 30-day stretches and best full month, plus the current pace as a percentage of each best.
+- `checkin`: the weekly check-in, combining the above. `trend`, `best` and `checkin` leave out today, because its count is still incomplete.
+- `low_days` (in `summary`, `months`, `weekdays` and windows) counts days with 0 or 1 prayers. Fewer low days means the minimum is rising.
+
 Any period comparison (Ramadan, a given week, before and after a change) is `--since/--until` on these commands. For one-off questions the commands don't cover, use `daily --json` as the base instead of re-parsing the backup. If a kind of question keeps coming up, add a command and a test.
 
 Tests: `python3 -I -m unittest discover -s tests`
+
+## Framing insights
+The user wants these insights to encourage and help them improve. Lead with what is going well: streaks still alive, gains over the last week, how close they are to their own best. Compare them with their own past, not only with the goal of 5. When there's a dip, say so plainly, and pair it with one small, concrete next step (for example, "1 more prayer today keeps your 3+ streak"). Tracking which specific prayers were prayed is out of scope for now, so don't suggest it.

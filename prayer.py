@@ -6,7 +6,7 @@ without notice. Everything here validates what it reads and fails loudly
 rather than guessing. Standard library only.
 
 Usage: python3 prayer.py [--file PATH] [--habit NAME] [--since DATE] [--until DATE] [--json] COMMAND
-Commands: check, summary, daily, months, weekdays, streaks
+Commands: check, summary, daily, months, weekdays, streaks, trend, best, checkin
 """
 from __future__ import annotations
 
@@ -25,6 +25,8 @@ KNOWN_FORMAT_VERSIONS = {2}
 DEFAULT_HABIT = "Prayer"
 DEFAULT_GOAL = 5  # used only for days no goal interval covers
 WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+LOW_DAY_MAX = 1        # a "low day" has at most this many prayers
+DIP_THRESHOLD = 0.5    # 7-day avg this far below the 30-day avg counts as a dip
 
 
 class FormatError(Exception):
@@ -175,6 +177,7 @@ def summarize(rows: list[dict], goal_default: int = DEFAULT_GOAL) -> dict:
         "avg_per_day": round(sum(vals) / len(vals), 2),
         "full_days": sum(1 for r in rows if r["prayers"] >= (r["goal"] or goal_default)),
         "zero_days": vals.count(0),
+        "low_days": sum(1 for v in vals if v <= LOW_DAY_MAX),
         "distribution": dict(sorted(collections.Counter(vals).items())),
     }
 
@@ -186,11 +189,18 @@ def group(rows: list[dict], key) -> list[dict]:
     out = []
     for k, rs in buckets.items():
         s = summarize(rs)
-        out.append({"group": k, **{f: s[f] for f in ("days", "prayers", "avg_per_day", "pct_of_goal", "full_days", "zero_days")}})
+        out.append({"group": k, **{f: s[f] for f in ("days", "prayers", "avg_per_day", "pct_of_goal", "full_days", "zero_days", "low_days")}})
     return out
 
 
-def streaks(rows: list[dict], thresholds=(1, 3, 5)) -> list[dict]:
+def streaks(rows: list[dict], thresholds=(1, 2, 3, 4, 5), today: dt.date | None = None) -> list[dict]:
+    """Longest and current runs of days with at least N prayers.
+
+    If the last row is `today` (still in progress) and hasn't reached N yet, the
+    current streak is counted through yesterday and `needed_today` says how many
+    more prayers today keep it alive. It is 0 once today has reached N.
+    """
+    in_progress = bool(rows) and today is not None and rows[-1]["date"] == today.isoformat()
     out = []
     for th in thresholds:
         best = cur = 0
@@ -204,18 +214,121 @@ def streaks(rows: list[dict], thresholds=(1, 3, 5)) -> list[dict]:
                     best, best_start, best_end = cur, cur_start, r["date"]
             else:
                 cur = 0
+        needed = None
+        if in_progress:
+            needed = max(0, th - rows[-1]["prayers"])
+            if needed:  # today hasn't broken anything yet: count through yesterday
+                cur = 0
+                for r in reversed(rows[:-1]):
+                    if r["prayers"] < th:
+                        break
+                    cur += 1
+                    cur_start = r["date"]
         out.append({
             "at_least": th,
             "longest": best, "longest_from": best_start, "longest_to": best_end,
             "current": cur, "current_from": cur_start if cur else None,
+            "needed_today": needed,
         })
     return out
+
+
+def complete_rows(rows: list[dict], today: dt.date | None) -> list[dict]:
+    """Rows without today, whose count may still grow."""
+    if rows and today is not None and rows[-1]["date"] == today.isoformat():
+        return rows[:-1]
+    return rows
+
+
+def window(rows: list[dict]) -> dict | None:
+    if not rows:
+        return None
+    vals = [r["prayers"] for r in rows]
+    return {
+        "from": rows[0]["date"], "to": rows[-1]["date"], "days": len(rows),
+        "prayers": sum(vals),
+        "avg_per_day": round(sum(vals) / len(vals), 2),
+        "low_days": sum(1 for v in vals if v <= LOW_DAY_MAX),
+        "full_days": sum(1 for r in rows if r["prayers"] >= (r["goal"] or DEFAULT_GOAL)),
+        "unlogged_days": sum(1 for r in rows if not r["logged"]),
+    }
+
+
+def last_n(rows: list[dict], n: int, skip: int = 0) -> dict | None:
+    """The n days ending `skip` days before the end, if there are that many."""
+    end = len(rows) - skip
+    return window(rows[end - n:end]) if end - n >= 0 else None
+
+
+def trend(rows: list[dict]) -> dict:
+    """Recent averages against the ones before. Pass complete days only."""
+    w7, p7, w30, p30 = last_n(rows, 7), last_n(rows, 7, 7), last_n(rows, 30), last_n(rows, 30, 30)
+    diff = lambda a, b: round(a["avg_per_day"] - b["avg_per_day"], 2) if a and b else None
+    dip = diff(w7, w30)
+    return {
+        "last7": w7, "prev7": p7, "last30": w30, "prev30": p30,
+        "change_7_vs_prev7": diff(w7, p7),
+        "change_30_vs_prev30": diff(w30, p30),
+        "last7_vs_last30": dip,
+        "dip": dip is not None and dip <= -DIP_THRESHOLD,
+    }
+
+
+def best_window(rows: list[dict], n: int) -> dict | None:
+    """The n-day stretch with the highest average (the most recent one on ties)."""
+    if len(rows) < n:
+        return None
+    vals = [r["prayers"] for r in rows]
+    total = best_total = sum(vals[:n])
+    best_end = n
+    for i in range(n, len(vals)):
+        total += vals[i] - vals[i - n]
+        if total >= best_total:
+            best_total, best_end = total, i + 1
+    return window(rows[best_end - n:best_end])
+
+
+def best(rows: list[dict]) -> dict:
+    """Personal bests and how the last 7 / 30 days compare. Pass complete days only."""
+    out = {}
+    for n in (7, 30):
+        b, cur = best_window(rows, n), last_n(rows, n)
+        pace = round(100 * cur["avg_per_day"] / b["avg_per_day"]) if b and cur and b["avg_per_day"] else None
+        out[f"best{n}"] = b
+        out[f"pace_vs_best{n}_pct"] = pace
+    full_months = [g for g in group(rows, lambda r: r["date"][:7]) if g["days"] >= 28]
+    out["best_month"] = max(full_months, key=lambda g: g["avg_per_day"]) if full_months else None
+    return out
+
+
+def checkin(rows: list[dict], today: dt.date | None) -> dict:
+    """A weekly check-in: last 7 complete days, trend, pace vs best, streaks."""
+    done = complete_rows(rows, today)
+    t = trend(done)
+    in_progress = len(done) < len(rows)
+    return {
+        "through": done[-1]["date"] if done else None,
+        "today_so_far": rows[-1]["prayers"] if in_progress else None,
+        "week": t["last7"],
+        "prev_week": t["prev7"],
+        "change_vs_prev_week": t["change_7_vs_prev7"],
+        "last30": t["last30"],
+        "week_vs_last30": t["last7_vs_last30"],
+        "dip": t["dip"],
+        "best": best(done),
+        "streaks": streaks(rows, today=today),
+    }
+
+
+def local_today(data: Data, now: dt.datetime | None = None) -> dt.date:
+    now = now or dt.datetime.now(dt.timezone.utc)
+    return (now + dt.timedelta(minutes=data.tz_offset_min)).date()
 
 
 def check(data: Data, now: dt.datetime | None = None) -> dict:
     now = now or dt.datetime.now(dt.timezone.utc)
     last = max(data.counts)
-    today_local = (now + dt.timedelta(minutes=data.tz_offset_min)).date()
+    today_local = local_today(data, now)
     info = {
         "file": str(data.path),
         "exported_utc": data.exported.isoformat() if data.exported else None,
@@ -245,7 +358,15 @@ def emit(obj, as_json: bool) -> None:
         return
     if isinstance(obj, dict):
         for k, v in obj.items():
-            print(f"{k}: {v}")
+            if isinstance(v, dict):
+                print(f"{k}:")
+                for k2, v2 in v.items():
+                    print(f"  {k2}: {v2}")
+            elif isinstance(v, list) and v and isinstance(v[0], dict):
+                print(f"{k}:")
+                emit(v, False)
+            else:
+                print(f"{k}: {v}")
     elif isinstance(obj, list) and obj and isinstance(obj[0], dict):
         cols = list(obj[0])
         print(",".join(cols))
@@ -257,7 +378,8 @@ def emit(obj, as_json: bool) -> None:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["check", "summary", "daily", "months", "weekdays", "streaks"])
+    p.add_argument("command", choices=["check", "summary", "daily", "months", "weekdays", "streaks",
+                                      "trend", "best", "checkin"])
     p.add_argument("--file", type=Path, help="backup to read (default: newest in the HabitKit iCloud folder)")
     p.add_argument("--habit", default=DEFAULT_HABIT, help=f"habit name in HabitKit (default: {DEFAULT_HABIT})")
     p.add_argument("--since", type=dt.date.fromisoformat, help="first local date, YYYY-MM-DD")
@@ -275,13 +397,17 @@ def main(argv=None) -> int:
         emit(check(data), a.json)
         return 0
     rows = day_rows(data, a.since, a.until)
+    today = local_today(data)
     result = {
         "summary": lambda: summarize(rows),
         "daily": lambda: rows,
         "months": lambda: group(rows, lambda r: r["date"][:7]),
         "weekdays": lambda: sorted(group(rows, lambda r: WEEKDAYS[dt.date.fromisoformat(r["date"]).weekday()]),
                                    key=lambda g: WEEKDAYS.index(g["group"])),
-        "streaks": lambda: streaks(rows),
+        "streaks": lambda: streaks(rows, today=today),
+        "trend": lambda: trend(complete_rows(rows, today)),
+        "best": lambda: best(complete_rows(rows, today)),
+        "checkin": lambda: checkin(rows, today),
     }[a.command]()
     emit(result, a.json)
     for w in data.warnings:
